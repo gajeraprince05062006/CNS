@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+# phishing_detector.py
+# Simple heuristic phishing detector (standalone)
+
+import re, json
+
+SUSPICIOUS_PATTERNS = [
+    (r"(urgent|immediate action|verify your account|password expires|unusual activity)", 3),
+    (r"(click here|login now|verify now|update now)", 2),
+    (r"(bank|paypal|microsoft|apple|amazon).*?(support|security|billing)", 2),
+    (r"(account locked|suspended|deactivated)", 2),
+    (r"(gift card|voucher|prize|lottery|win)", 2),
+    (r"(invoice attached|payment due|overdue)", 1),
+    (r"(http://|https://)[^\s]+", 1),
+    (r"\.zip|\.exe|\.scr|\.bat|\.jar", 2),
+    (r"from:.*@.*\.(ru|cn|tk|top|xyz)\b", 2),
+]
+
+def domain_mismatch_score(display_from: str, reply_to: str, urls: list) -> int:
+    def dom(s):
+        m = re.search(r'@([A-Za-z0-9.-]+\.[A-Za-z]{2,})', s or '')
+        return m.group(1).lower() if m else ''
+    d_from = dom(display_from)
+    d_reply = dom(reply_to)
+    score = 0
+    if d_from and d_reply and d_from != d_reply:
+        score += 3
+    for ud in set(urls):
+        try:
+            ud_dom = re.sub(r'^https?://', '', ud).split('/')[0].lower()
+            if d_from and ud_dom and d_from not in ud_dom and ud_dom not in d_from:
+                score += 2
+        except: pass
+    return score
+
+def phishing_score(email_text: str, display_from: str = "", reply_to: str = "") -> dict:
+    score = 0
+    lower = email_text.lower()
+    urls = re.findall(r'(https?://[^\s)]+)', email_text, re.I)
+    details = []
+    for pat, pts in SUSPICIOUS_PATTERNS:
+        if re.search(pat, lower):
+            score += pts
+            details.append((pat, pts))
+    score += domain_mismatch_score(display_from, reply_to, urls)
+    verdict = ("Likely PHISH" if score >= 7 else "Suspicious" if score >= 4 else "Probably benign")
+    return {"score": score, "verdict": verdict, "matches": details, "urls": urls}
+
+def main():
+    print("Paste email text. End with a single line 'END'.")
+    lines = []
+    while True:
+        s = input()
+        if s.strip() == "END": break
+        lines.append(s)
+    text = "\n".join(lines)
+    df = input("Display From: ")
+    rt = input("Reply-To: ")
+    res = phishing_score(text, df, rt)
+    print("\nResult:")
+    print(json.dumps(res, indent=2))
+
+if __name__ == "__main__": main()
+
+
+
+
+=========================================================================================================================================================
+
+
+
+
+
+
+
+
+#!/usr/bin/env python3
+# classical_ciphers.py
+# Caesar, Playfair, Rail-Fence — simple CLI
+
+import re
+
+def caesar_shift_char(ch, k):
+    if 'A' <= ch <= 'Z':
+        return chr((ord(ch)-65+k)%26 + 65)
+    if 'a' <= ch <= 'z':
+        return chr((ord(ch)-97+k)%26 + 97)
+    return ch
+
+def caesar_encrypt(pt, k): return ''.join(caesar_shift_char(c, k) for c in pt)
+def caesar_decrypt(ct, k): return ''.join(caesar_shift_char(c, -k) for c in ct)
+
+def playfair_prepare_key(key):
+    key = re.sub(r'[^A-Za-z]', '', key).upper().replace('J','I')
+    seen, table = set(), []
+    for c in key + "ABCDEFGHIKLMNOPQRSTUVWXYZ":
+        if c not in seen:
+            seen.add(c)
+            table.append(c)
+    return [table[i*5:(i+1)*5] for i in range(5)]
+
+def playfair_find(table, ch):
+    for r in range(5):
+        for c in range(5):
+            if table[r][c] == ch: return r, c
+    raise ValueError
+
+def playfair_prepare_text(text):
+    t = re.sub(r'[^A-Za-z]', '', text).upper().replace('J','I')
+    res = []
+    i = 0
+    while i < len(t):
+        a = t[i]
+        b = 'X'
+        if i+1 < len(t):
+            b = t[i+1]
+            if a == b:
+                b = 'X'
+                i += 1
+                res.append((a,b))
+            else:
+                res.append((a,b)); i += 2
+        else:
+            res.append((a,b)); i += 1
+    return res
+
+def playfair_process(table, pairs, enc=True):
+    out = []
+    for a,b in pairs:
+        ra, ca = playfair_find(table, a)
+        rb, cb = playfair_find(table, b)
+        if ra == rb:
+            if enc:
+                out.append(table[ra][(ca+1)%5] + table[rb][(cb+1)%5])
+            else:
+                out.append(table[ra][(ca-1)%5] + table[rb][(cb-1)%5])
+        elif ca == cb:
+            if enc:
+                out.append(table[(ra+1)%5][ca] + table[(rb+1)%5][cb])
+            else:
+                out.append(table[(ra-1)%5][ca] + table[(rb-1)%5][cb])
+        else:
+            out.append(table[ra][cb] + table[rb][ca])
+    return ''.join(out)
+
+def rail_fence_encrypt(plain, rails):
+    if rails <= 1: return plain
+    fence = [[] for _ in range(rails)]
+    rail, step = 0, 1
+    for ch in plain:
+        fence[rail].append(ch)
+        rail += step
+        if rail == 0 or rail == rails-1: step *= -1
+    return ''.join(''.join(r) for r in fence)
+
+def rail_fence_decrypt(cipher, rails):
+    if rails <= 1: return cipher
+    pattern = []
+    rail, step = 0, 1
+    for _ in cipher:
+        pattern.append(rail)
+        rail += step
+        if rail == 0 or rail == rails-1: step *= -1
+    counts = [pattern.count(r) for r in range(rails)]
+    idx = 0
+    rails_data = []
+    for c in counts:
+        rails_data.append(list(cipher[idx:idx+c])); idx += c
+    out = []
+    rail_pos = [0]*rails
+    for r in pattern:
+        out.append(rails_data[r][rail_pos[r]]); rail_pos[r]+=1
+    return ''.join(out)
+
+def main():
+    print("Choose: 1)Caesar 2)Playfair 3)Rail-Fence")
+    c = input().strip()
+    if c == '1':
+        txt = input("Text: "); k = int(input("Shift: "))
+        mode = input("e/d: ")
+        print(caesar_encrypt(txt,k) if mode=='e' else caesar_decrypt(txt,k))
+    elif c=='2':
+        key = input("Key: "); txt = input("Text: "); mode = input("e/d: ")
+        table = playfair_prepare_key(key)
+        pairs = playfair_prepare_text(txt)
+        print(playfair_process(table, pairs, enc=(mode=='e')))
+    else:
+        rails = int(input("Rails: ")); txt = input("Text: "); mode = input("e/d: ")
+        if mode=='e': print(rail_fence_encrypt(txt, rails))
+        else: print(rail_fence_decrypt(txt, rails))
+
+if __name__ == "__main__": main()
+
+
+=========================================================================================================================================================
+
+#!/usr/bin/env python3
+# diffie_hellman.py
+# Educational Diffie-Hellman demo (uses small primes for speed)
+
+import random
+
+def is_probable_prime(n, k=8):
+    if n < 2: return False
+    small_primes = [2,3,5,7,11,13,17,19,23,29]
+    for p in small_primes:
+        if n%p==0: return n==p
+    d = n-1; r = 0
+    while d%2==0:
+        d//=2; r+=1
+    for _ in range(k):
+        a = random.randrange(2, n-2)
+        x = pow(a,d,n)
+        if x==1 or x==n-1: continue
+        for __ in range(r-1):
+            x = (x*x)%n
+            if x==n-1: break
+        else: return False
+    return True
+
+def gen_prime(bits=32):
+    while True:
+        n = random.getrandbits(bits) | 1 | (1<<(bits-1))
+        if is_probable_prime(n): return n
+
+def main():
+    bits = int(input("Prime bits (e.g., 32): ") or "32")
+    p = gen_prime(bits)
+    g = 2
+    a = random.randrange(2, p-2)
+    b = random.randrange(2, p-2)
+    A = pow(g,a,p); B = pow(g,b,p)
+    s1 = pow(B,a,p); s2 = pow(A,b,p)
+    print("p =", p)
+    print("g =", g)
+    print("Alice A =", A)
+    print("Bob   B =", B)
+    print("Shared secrets equal?", s1==s2)
+    print("Shared secret (hex):", hex(s1))
+
+if __name__ == "__main__": main()
+
+
+
+
+
+=========================================================================================================================================================
+
+
+
+
+#!/usr/bin/env python3
+# rsa_demo.py
+# Educational RSA keygen / encrypt / decrypt / sign / verify
+
+import random, hashlib
+
+def egcd(a,b):
+    if b==0: return a,1,0
+    g,x1,y1 = egcd(b, a%b)
+    return g, y1, x1 - (a//b)*y1
+
+def modinv(a,m):
+    g,x,y = egcd(a,m)
+    if g!=1: raise ValueError("No inverse")
+    return x % m
+
+def is_probable_prime(n, k=8):
+    if n < 2: return False
+    small_primes = [2,3,5,7,11,13,17,19,23,29]
+    for p in small_primes:
+        if n%p==0: return n==p
+    d = n-1; r = 0
+    while d%2==0:
+        d//=2; r+=1
+    for _ in range(k):
+        a = random.randrange(2, n-2)
+        x = pow(a,d,n)
+        if x==1 or x==n-1: continue
+        for __ in range(r-1):
+            x = (x*x)%n
+            if x==n-1: break
+        else: return False
+    return True
+
+def gen_prime(bits=32):
+    while True:
+        n = random.getrandbits(bits) | 1 | (1<<(bits-1))
+        if is_probable_prime(n): return n
+
+def gen_rsa_key(bits=512):
+    p = gen_prime(bits//2)
+    q = gen_prime(bits//2)
+    n = p*q
+    phi = (p-1)*(q-1)
+    e = 65537
+    if __import__('math').gcd(e,phi)!=1:
+        e = 3
+        while __import__('math').gcd(e,phi)!=1: e += 2
+    d = modinv(e, phi)
+    return (e,n), (d,n)
+
+def str_to_int(s): return int.from_bytes(s.encode('utf-8'),'big')
+def int_to_str(x):
+    l = (x.bit_length()+7)//8
+    return x.to_bytes(l,'big').decode('utf-8', errors='ignore')
+
+def rsa_encrypt_int(m,e,n): return pow(m,e,n)
+def rsa_decrypt_int(c,d,n): return pow(c,d,n)
+
+def rsa_sign(msg_bytes, d, n):
+    h = int.from_bytes(hashlib.sha256(msg_bytes).digest(),'big')
+    return pow(h, d, n)
+
+def rsa_verify(msg_bytes, sig, e, n):
+    h = int.from_bytes(hashlib.sha256(msg_bytes).digest(),'big')
+    return pow(sig, e, n) == h
+
+def main():
+    bits = int(input("Key bits (e.g., 512): ") or "512")
+    pub, priv = gen_rsa_key(bits)
+    print("Public:", pub)
+    print("Private:", priv)
+    msg = input("Message: ")
+    m = str_to_int(msg)
+    if m >= pub[1]:
+        print("Message too large for this key. Use shorter text or bigger key.")
+        return
+    c = rsa_encrypt_int(m, pub[0], pub[1])
+    m2 = rsa_decrypt_int(c, priv[0], priv[1])
+    print("Cipher (int):", c)
+    print("Decrypted:", int_to_str(m2))
+    sig = rsa_sign(msg.encode(), priv[0], priv[1])
+    print("Signature OK?:", rsa_verify(msg.encode(), sig, pub[0], pub[1]))
+
+if __name__ == "__main__": main()
+
+
+
+=========================================================================================================================================================
+
+
+#!/usr/bin/env python3
+# sdes.py
+# Simplified DES educational implementation (single-block)
+
+P10 = [3,5,2,7,4,10,1,9,8,6]
+P8  = [6,3,7,4,8,5,10,9]
+P4  = [2,4,3,1]
+IP  = [2,6,3,1,4,8,5,7]
+IP_INV = [4,1,3,5,7,2,8,6]
+EP = [4,1,2,3,2,3,4,1]
+S0 = [
+    [1,0,3,2],
+    [3,2,1,0],
+    [0,2,1,3],
+    [3,1,3,2],
+]
+S1 = [
+    [0,1,2,3],
+    [2,0,1,3],
+    [3,0,1,0],
+    [2,1,0,3],
+]
+
+def permute(bits, table): return [bits[i-1] for i in table]
+def left_shift(bits, n): return bits[n:]+bits[:n]
+def str_to_bits(s, n=None):
+    bits = [int(ch) for ch in s if ch in '01']
+    if n and len(bits)!=n: raise ValueError("Wrong length")
+    return bits
+def bits_to_str(b): return ''.join(str(x) for x in b)
+
+def sbox_lookup(sbox, bits):
+    row = (bits[0]<<1) + bits[3]
+    col = (bits[1]<<1) + bits[2]
+    val = sbox[row][col]
+    return [ (val>>1)&1, val&1 ]
+
+def fk(bits8, subkey):
+    L = bits8[:4]; R = bits8[4:]
+    ER = permute(R, EP)
+    x = [a ^ b for a,b in zip(ER, subkey)]
+    xl, xr = x[:4], x[4:]
+    s0o = sbox_lookup(S0, xl)
+    s1o = sbox_lookup(S1, xr)
+    p4 = permute(s0o+s1o, P4)
+    L2 = [l ^ p for l,p in zip(L, p4)]
+    return L2 + R
+
+def key_schedule(k10_str):
+    k = str_to_bits(k10_str, 10)
+    p10 = permute(k, P10)
+    L, R = p10[:5], p10[5:]
+    L1, R1 = left_shift(L,1), left_shift(R,1)
+    K1 = permute(L1+R1, P8)
+    L2, R2 = left_shift(L1,2), left_shift(R1,2)
+    K2 = permute(L2+R2, P8)
+    return K1, K2
+
+def sdes_encrypt(pt8_str, k10_str):
+    K1, K2 = key_schedule(k10_str)
+    pt = str_to_bits(pt8_str, 8)
+    ip = permute(pt, IP)
+    a = fk(ip, K1)
+    sw = a[4:]+a[:4]
+    b = fk(sw, K2)
+    ct = permute(b, IP_INV)
+    return bits_to_str(ct)
+
+def sdes_decrypt(ct8_str, k10_str):
+    K1, K2 = key_schedule(k10_str)
+    ct = str_to_bits(ct8_str, 8)
+    ip = permute(ct, IP)
+    a = fk(ip, K2)
+    sw = a[4:]+a[:4]
+    b = fk(sw, K1)
+    pt = permute(b, IP_INV)
+    return bits_to_str(pt)
+
+def main():
+    k10 = input("10-bit key (e.g., 1010000010): ")
+    mode = input("e/d: ")
+    b8 = input("8-bit block (e.g., 11010111): ")
+    if mode=='e': print("Cipher:", sdes_encrypt(b8, k10))
+    else: print("Plain:", sdes_decrypt(b8, k10))
+
+if __name__ == "__main__": main()
+
+
+
+=========================================================================================================================================================
+
+
+#!/usr/bin/env python3
+# stego_ppm.py
+# LSB steganography for PPM P6 images (embed / extract)
+
+def read_ppm(filename):
+    with open(filename, 'rb') as f:
+        magic = f.readline().strip()
+        if magic != b'P6': raise ValueError("Not P6")
+        # read header tokens ignoring comments
+        tokens = []
+        while len(tokens) < 3:
+            line = f.readline()
+            if line.startswith(b'#'): continue
+            tokens += line.split()
+        width, height, maxv = map(int, tokens[:3])
+        if maxv != 255: raise ValueError("Only max 255 supported")
+        data = f.read()
+        pixels = [(data[i], data[i+1], data[i+2]) for i in range(0, len(data), 3)]
+        return width, height, pixels
+
+def write_ppm(filename, w, h, pixels):
+    with open(filename, 'wb') as f:
+        f.write(f"P6\n{w} {h}\n255\n".encode())
+        f.write(bytes([c for px in pixels for c in px]))
+
+def embed_lsb(cover, out, secret):
+    w,h,pixels = read_ppm(cover)
+    data = secret.encode('utf-8')
+    payload = len(data).to_bytes(4,'big') + data
+    bits = []
+    for b in payload:
+        for i in range(8)[::-1]: bits.append((b>>i)&1)
+    total = len(pixels)*3
+    if len(bits) > total: raise ValueError("Cover too small")
+    flat = [c for px in pixels for c in px]
+    for i,bit in enumerate(bits): flat[i] = (flat[i] & 0xFE) | bit
+    new_pixels = [(flat[i], flat[i+1], flat[i+2]) for i in range(0,len(flat),3)]
+    write_ppm(out, w, h, new_pixels)
+
+def extract_lsb(stego):
+    w,h,pixels = read_ppm(stego)
+    flat = [c for px in pixels for c in px]
+    bits = [flat[i]&1 for i in range(len(flat))]
+    if len(bits) < 32: return ""
+    ln = 0
+    for i in range(32): ln = (ln<<1) | bits[i]
+    out = bytearray()
+    for i in range(32, 32+ln*8, 8):
+        b=0
+        for j in range(8): b=(b<<1)|bits[i+j]
+        out.append(b)
+    return out.decode('utf-8', errors='ignore')
+
+def main():
+    action = input("embed/extract (e/x): ")
+    if action=='e':
+        cover = input("Cover PPM path: "); out = input("Output path: ")
+        msg = input("Secret message: "); embed_lsb(cover, out, msg); print("Done.")
+    else:
+        stego = input("Stego PPM path: "); print("Message:", extract_lsb(stego))
+
+if __name__ == "__main__": main()
+
+
+
+=========================================================================================================================================================
+
+
+
+#!/usr/bin/env python3
+# crypto_demo.py
+# Compare XOR stream symmetric encryption with educational RSA
+
+import hashlib, random
+
+def xor_stream_encrypt(data: bytes, key: bytes) -> bytes:
+    return bytes([b ^ key[i % len(key)] for i,b in enumerate(data)])
+
+# small RSA helpers reuse from rsa_demo (minimal versions)
+def egcd(a,b):
+    if b==0: return a,1,0
+    g,x1,y1 = egcd(b, a%b)
+    return g, y1, x1 - (a//b)*y1
+
+def modinv(a,m):
+    g,x,y = egcd(a,m)
+    if g!=1: raise ValueError("No inverse")
+    return x % m
+
+def is_probable_prime(n, k=8):
+    if n < 2: return False
+    small_primes = [2,3,5,7,11,13,17,19]
+    for p in small_primes:
+        if n%p==0: return n==p
+    d = n-1; r=0
+    while d%2==0: d//=2; r+=1
+    for _ in range(k):
+        a = random.randrange(2, n-2)
+        x = pow(a, d, n)
+        if x==1 or x==n-1: continue
+        for __ in range(r-1):
+            x = (x*x)%n
+            if x==n-1: break
+        else: return False
+    return True
+
+def gen_prime(bits=32):
+    while True:
+        n = random.getrandbits(bits) | 1 | (1<<(bits-1))
+        if is_probable_prime(n): return n
+
+def gen_rsa_key(bits=512):
+    p = gen_prime(bits//2); q = gen_prime(bits//2)
+    n = p*q; phi = (p-1)*(q-1)
+    e = 65537
+    if __import__('math').gcd(e,phi)!=1:
+        e = 3
+        while __import__('math').gcd(e,phi)!=1: e += 2
+    d = modinv(e, phi)
+    return (e,n), (d,n)
+
+def str_to_int(s): return int.from_bytes(s.encode('utf-8'),'big')
+def int_to_str(x): return x.to_bytes((x.bit_length()+7)//8,'big').decode('utf-8', errors='ignore')
+
+def main():
+    msg = input("Message: ").encode()
+    key = input("Symmetric key: ").encode()
+    cipher = xor_stream_encrypt(msg, key)
+    plain = xor_stream_encrypt(cipher, key)
+    print("Symmetric cipher (hex):", cipher.hex())
+    print("Symmetric decrypted:", plain.decode(errors='ignore'))
+    print("Now RSA part (educational). Generating small key...")
+    pub, priv = gen_rsa_key(512)
+    m_int = str_to_int(msg.decode())
+    c = pow(m_int, pub[0], pub[1])
+    m2 = pow(c, priv[0], priv[1])
+    print("RSA decrypted:", int_to_str(m2))
+
+if __name__ == "__main__": main()
+
+
+=========================================================================================================================================================
+
+
+#!/usr/bin/env python3
+# blockchain_sha256.py
+# Tiny three-block blockchain demo showing tamper detection
+
+import hashlib
+
+class Block:
+    def __init__(self, index, prev_hash, data, nonce=0):
+        self.index = index
+        self.prev_hash = prev_hash
+        self.data = data
+        self.nonce = nonce
+        self.hash = self.compute_hash()
+    def compute_hash(self):
+        s = f"{self.index}|{self.prev_hash}|{self.nonce}|{self.data}".encode()
+        return hashlib.sha256(s).hexdigest()
+
+def build_chain():
+    genesis = Block(0, "0"*64, "Genesis")
+    b1 = Block(1, genesis.hash, "Alice -> Bob : 10")
+    b2 = Block(2, b1.hash, "Bob -> Carol: 5")
+    return [genesis, b1, b2]
+
+def validate(chain):
+    for i in range(1,len(chain)):
+        if chain[i].prev_hash != chain[i-1].hash:
+            return False, i
+    return True, None
+
+def main():
+    chain = build_chain()
+    print("Chain valid?", validate(chain)[0])
+    print("Tampering with block 1...")
+    chain[1].data = "Alice -> Mallory: 1000"
+    chain[1].hash = chain[1].compute_hash()
+    ok, idx = validate(chain)
+    print("Chain valid after tamper?", ok, "first bad index:", idx)
+
+if __name__ == "__main__": main()
+
+
+
+
+
+=========================================================================================================================================================
+
+
+
+
+
+
+
+#!/usr/bin/env python3
+# cert_demo.py
+# Educational certificate builder + RSA sign/verify (not X.509)
+
+import json, time, random, hashlib
+
+# minimal RSA (uses small primes generator; not production)
+def egcd(a,b):
+    if b==0: return a,1,0
+    g,x1,y1 = egcd(b, a%b)
+    return g, y1, x1 - (a//b)*y1
+def modinv(a,m):
+    g,x,y = egcd(a,m)
+    if g!=1: raise ValueError("No inverse")
+    return x % m
+
+def is_probable_prime(n,k=8):
+    if n<2: return False
+    small=[2,3,5,7,11]
+    for p in small:
+        if n%p==0: return n==p
+    d=n-1; r=0
+    while d%2==0: d//=2; r+=1
+    import random
+    for _ in range(k):
+        a=random.randrange(2,n-2); x=pow(a,d,n)
+        if x==1 or x==n-1: continue
+        for __ in range(r-1):
+            x=(x*x)%n
+            if x==n-1: break
+        else: return False
+    return True
+
+def gen_prime(bits=32):
+    import random
+    while True:
+        n = random.getrandbits(bits) | 1 | (1<<(bits-1))
+        if is_probable_prime(n): return n
+
+def gen_rsa_key(bits=512):
+    p=gen_prime(bits//2); q=gen_prime(bits//2)
+    n=p*q; phi=(p-1)*(q-1)
+    e=65537
+    if __import__('math').gcd(e,phi)!=1:
+        e=3
+        while __import__('math').gcd(e,phi)!=1: e+=2
+    d=modinv(e,phi)
+    return (e,n),(d,n)
+
+def rsa_sign(blob, d, n):
+    h=int.from_bytes(hashlib.sha256(blob).digest(),'big')
+    return pow(h, d, n)
+
+def rsa_verify(blob, sig, e, n):
+    h=int.from_bytes(hashlib.sha256(blob).digest(),'big')
+    return pow(sig, e, n) == h
+
+def build_cert(cn, issuer, days, pub):
+    now=int(time.time())
+    cert = {"version":1, "serial":random.getrandbits(64),
+            "subject":{"CN":cn}, "issuer":{"CN":issuer},
+            "valid_from":now, "valid_to":now+days*24*3600,
+            "public_key":{"e":pub[0],"n":pub[1]}}
+    return cert
+
+def main():
+    pub, priv = gen_rsa_key(512)
+    cn = input("Subject CN: ") or "example.com"
+    issuer = input("Issuer CN: ") or "Demo-CA"
+    days = int(input("Days valid: ") or "365")
+    cert = build_cert(cn, issuer, days, pub)
+    blob = json.dumps(cert, sort_keys=True).encode()
+    sig = rsa_sign(blob, priv[0], priv[1])
+    print("Certificate JSON:\n", json.dumps(cert, indent=2))
+    print("Signature (int):", sig)
+    print("Verification:", rsa_verify(blob, sig, pub[0], pub[1]))
+
+if __name__ == "__main__": main()
+
+
+
+
+=========================================================================================================================================================
+
+
+
+
+#!/usr/bin/env python3
+# mini_web_scanner.py
+# Safe header-check scanner (uses HEAD or GET)
+
+import ssl, re
+from urllib.request import Request, urlopen
+
+SEC_HEADERS = [
+    "Content-Security-Policy",
+    "X-Content-Type-Options",
+    "X-Frame-Options",
+    "Strict-Transport-Security",
+    "Referrer-Policy",
+    "Permissions-Policy",
+]
+
+def fetch_headers(url):
+    if not url.startswith("http"): url = "http://" + url
+    ctx = ssl.create_default_context()
+    req = Request(url, method="HEAD", headers={"User-Agent":"MiniScanner/1.0"})
+    try:
+        with urlopen(req, context=ctx, timeout=10) as resp:
+            return dict(resp.getheaders()), resp.getcode(), resp.geturl()
+    except Exception:
+        try:
+            req = Request(url, method="GET", headers={"User-Agent":"MiniScanner/1.0"})
+            with urlopen(req, context=ctx, timeout=10) as resp:
+                return dict(resp.getheaders()), resp.getcode(), resp.geturl()
+        except Exception as e:
+            return {}, None, f"ERROR: {e}"
+
+def analyze(hdrs, final_url):
+    issues=[]
+    for h in SEC_HEADERS:
+        if h not in hdrs: issues.append(f"Missing header: {h}")
+    if final_url.startswith("http://"): issues.append("Not using HTTPS")
+    server = hdrs.get("Server","")
+    if server and re.search(r"(apache|nginx|iis)/\d", server, re.I):
+        issues.append("Server header reveals version")
+    return issues
+
+def main():
+    url = input("URL: ")
+    hdrs, code, final = fetch_headers(url)
+    print("Status:", code, "Final:", final)
+    for h in SEC_HEADERS:
+        print(f"{h}: {hdrs.get(h,'<absent>')}")
+    issues = analyze(hdrs, final or "")
+    print("Issues:")
+    for i in issues: print(" -", i)
+    if not issues: print("No obvious header issues.")
+
+if __name__ == "__main__": main()
+
+
+
+=========================================================================================================================================================
+
+
+
+#!/usr/bin/env python3
+# tiny_ids.py
+# Simple regex-based IDS scanner for log files
+
+import re
+
+DEFAULT_RULES = [
+    (r"Failed password for .* from ([0-9.]+)", "Auth brute-force attempt"),
+    (r"DROP TABLE|SELECT \* FROM .*--", "Possible SQL injection"),
+    (r"/wp-login\.php", "WordPress login probing"),
+    (r"(\.\./)+", "Directory traversal attempt"),
+    (r"union\s+select", "Possible SQLi (UNION)"),
+    (r"wget\s+http", "Suspicious download"),
+]
+
+def load_rules(): return [(re.compile(pat, re.I), desc) for pat,desc in DEFAULT_RULES]
+
+def run_ids(logpath, rules):
+    alerts=[]
+    with open(logpath, 'r', errors='ignore') as f:
+        for ln,line in enumerate(f,1):
+            for pat,desc in rules:
+                if pat.search(line):
+                    alerts.append((ln, desc, line.strip()))
+    return alerts
+
+def main():
+    path = input("Log file path: ")
+    rules = load_rules()
+    alerts = run_ids(path, rules)
+    if not alerts: print("No alerts.")
+    else:
+        for ln,desc,line in alerts:
+            print(f"[{ln}] {desc} :: {line}")
+
+if __name__ == "__main__": main()
+
+=========================================================================================================================================================
+
+
+
